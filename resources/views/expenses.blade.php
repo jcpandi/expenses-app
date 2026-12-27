@@ -40,7 +40,7 @@
   @media (max-width: 600px) {
     .filters { grid-template-columns: 1fr 1fr; }
     .stat { padding: 10px 12px; } .stat .v { font-size: 16px; }
-    th:nth-child(3), td.note { display: none; }
+    th.note, td.note { display: none; }
     td.cat-note { display: block; }
     .bar { grid-template-columns: 90px 1fr 90px; }
     th, td { padding: 8px 3px; } button.link { padding: 4px 3px; } main, header { padding-left: 14px; padding-right: 14px; }
@@ -51,6 +51,17 @@
   th { font-size: 12px; color: var(--muted); font-weight: 500; }
   td.amt, th.amt { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   td.note { color: var(--muted); max-width: 240px; }
+  td.group-note { color: var(--muted); }
+  .list-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+  .list-head h2 { margin: 0; }
+  .views { display: flex; }
+  .views button { padding: 4px 12px; font-size: 13px; }
+  .views button:first-child { border-radius: 8px 0 0 8px; }
+  .views button:last-child { border-radius: 0 8px 8px 0; border-left: none; }
+  .views button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+  tr.group th { padding: 14px 6px 8px; font-size: 13px; }
+  .group-head { display: flex; align-items: center; gap: 8px; }
+  .group-total { margin-left: auto; color: var(--text); font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; color: #fff; }
   .empty { color: var(--muted); text-align: center; padding: 24px 0; }
   .bars { display: grid; gap: 8px; }
@@ -120,7 +131,13 @@
     </section>
 
     <section class="card">
-      <h2>Expenses</h2>
+      <div class="list-head">
+        <h2>Expenses</h2>
+        <div class="views" id="views" role="group" aria-label="View expenses as">
+          <button type="button" data-view="list" aria-pressed="true">List</button>
+          <button type="button" data-view="category" aria-pressed="false">By category</button>
+        </div>
+      </div>
       <div class="filters">
         <div><label for="fMonth">Month</label><select id="fMonth"></select></div>
         <div><label for="fCategory">Category</label><select id="fCategory"></select></div>
@@ -135,7 +152,7 @@
         </div>
       </div>
       <table>
-        <thead><tr><th>Date</th><th>Category</th><th>Note</th><th class="amt">Amount</th><th></th></tr></thead>
+        <thead><tr id="listHead"></tr></thead>
         <tbody id="list"></tbody>
       </table>
     </section>
@@ -153,6 +170,7 @@
 
   const $ = id => document.getElementById(id);
   let state = { currency: 'PHP', items: [] };
+  let view = 'list'; // or 'category'
 
   async function api(method, url, body) {
     const res = await fetch(url, {
@@ -186,6 +204,8 @@
     return new Date(y, m - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
   };
   const esc = s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  const pill = c => `<span class="pill" style="background:${COLOR[c] || '#6b7280'}">${esc(c)}</span>`;
 
   // Static selects
   $('currency').innerHTML = CURRENCIES.map(c => `<option>${c}</option>`).join('');
@@ -222,17 +242,30 @@
     $('statCount').textContent = rows.length;
 
     // Table
-    $('list').innerHTML = rows.length ? rows.map(i => `
+    const grouped = view === 'category';
+    $('listHead').innerHTML = `<th>Date</th>${grouped ? '<th colspan="2">Note</th>' : '<th>Category</th><th class="note">Note</th>'}<th class="amt">Amount</th><th></th>`;
+    const rowHtml = i => `
       <tr>
         <td style="white-space:nowrap">${new Date(i.date + 'T00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(i.date.slice(0, 4) !== today().slice(0, 4) && { year: 'numeric' }) })}</td>
-        <td><span class="pill" style="background:${COLOR[i.category] || '#6b7280'}">${esc(i.category)}</span></td>
-        <td class="note">${esc(i.note)}</td>
+        ${grouped ? `<td class="group-note" colspan="2">${esc(i.note)}</td>` : `<td>${pill(i.category)}</td>
+        <td class="note">${esc(i.note)}</td>`}
         <td class="amt">${fmt(i.amount)}</td>
         <td style="white-space:nowrap">
           <button class="link" data-edit="${i.id}">Edit</button>
           <button class="link danger" data-del="${i.id}">Delete</button>
         </td>
-      </tr>`).join('') : `<tr><td colspan="5" class="empty">No expenses here yet.</td></tr>`;
+      </tr>`;
+    // Largest category first; the chosen sort applies inside each category.
+    const groupsHtml = () => [...new Set(rows.map(i => i.category))]
+      .map(c => { const items = rows.filter(i => i.category === c); return { c, items, total: sum(items) }; })
+      .sort((a, b) => b.total - a.total)
+      .map(g => `
+      <tr class="group"><th colspan="5" scope="colgroup"><div class="group-head">
+        ${pill(g.c)} <span>${g.items.length} ${g.items.length === 1 ? 'entry' : 'entries'}</span>
+        <span class="group-total">${fmt(g.total)}</span>
+      </div></th></tr>${g.items.map(rowHtml).join('')}`).join('');
+    $('list').innerHTML = !rows.length ? `<tr><td colspan="5" class="empty">No expenses here yet.</td></tr>`
+      : grouped ? groupsHtml() : rows.map(rowHtml).join('');
 
     // Chart (follows the month + search filters, all categories)
     const m = $('fMonth').value;
@@ -313,6 +346,12 @@
 
   ['fMonth', 'fCategory', 'fSort'].forEach(id => $(id).addEventListener('change', render));
   $('fSearch').addEventListener('input', render);
+  $('views').addEventListener('click', e => {
+    if (!e.target.dataset.view) return;
+    view = e.target.dataset.view;
+    $('views').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.view === view));
+    render();
+  });
   $('currency').addEventListener('change', async e => {
     const prev = state.currency;
     state.currency = e.target.value; render();
